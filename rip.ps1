@@ -10,7 +10,9 @@ param
     [int]$Season = 0,
     [int]$EpisodeStart = 0,
     [int]$EpisodeEnd = 0,
-    [switch]$Eject
+    [switch]$Eject,
+    [int]$ChaptersHint = 0,
+    [switch]$TakeFirstMatchingHints
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,15 +39,34 @@ foreach ($title in $titleInfo)
     Write-Host "Title ID $($title.Id): $($title.FileName) - $($title.Duration) - $($title.SizeInBytes) - $($title.Chapters) chapters"
 }
 
-if ($titleInfo.Count -eq 1)
+$titles = @()
+if ($ChaptersHint -ne 0 -and $EpisodeStart -ne 0 -and $EpisodeEnd -ne 0 -and $EpisodeEnd -ge $EpisodeStart)
 {
-    $titles = ,[string]$titleInfo[0].Id
-    Write-Warning "Only one title was found on disk $diskNumber; defaulting to title $titles"
+    $episodeCount = $EpisodeEnd - $EpisodeStart + 1
+    $matchingTitles = @($titleInfo | Where-Object -Property Chapters -EQ $ChaptersHint)
+
+    if ($matchingTitles.Count -eq 0)
+    {
+        Write-Warning "No titles match the chapter hint of $ChaptersHint."
+    }
+    elseif ($matchingTitles.Count -eq $episodeCount -or ($TakeFirstMatchingHints -and $matchingTitles.Count -gt $episodeCount))
+    {
+        $titles = @($matchingTitles | Select-Object -First $episodeCount | ForEach-Object { [string]$_.Id })
+    }
 }
-else
+
+if ($titles.Count -eq 0)
 {
-    Write-Host 'Select title ID(s):'
-    $titles = (Read-Host).Split(',', [System.StringSplitOptions]::RemoveEmptyEntries)
+    if ($titleInfo.Count -eq 1)
+    {
+        $titles = ,[string]$titleInfo[0].Id
+        Write-Warning "Only one title was found on disk $diskNumber; defaulting to title $titles"
+    }
+    else
+    {
+        Write-Host 'Select title ID(s):'
+        $titles = (Read-Host).Split(',', [System.StringSplitOptions]::RemoveEmptyEntries)
+    }
 }
 
 Write-Host "Ripping $($titles.Count) titles: $titles"
@@ -63,7 +84,7 @@ for ($i = 0; $i -lt $titles.Count; $i++)
     $title = $titleInfo | Where-Object -Property Id -EQ $titleId
     $episode = $episodeNumbers[$i]
 
-    Backup-DiskMedia -Title $title -Disk $disk -Episode $episode -MediaName $MediaName -IntermediatePath $IntermediatePath -OutputPath $OutputPath
+    Backup-DiskMedia -Title $title -Disk $disk -Season $Season -Episode $episode -MediaName $MediaName -IntermediatePath $IntermediatePath -OutputPath $OutputPath
 }
 
 if ($Eject)

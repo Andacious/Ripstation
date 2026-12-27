@@ -50,6 +50,14 @@ Clone the repository and run `rip.ps1` from the repo root:
 6. **Cleanup** — Intermediate MKV files are deleted after a successful encode.
 7. **Eject** *(optional)* — The disc drive is ejected via the `-Eject` switch.
 
+### TV batch title selection
+
+Use `-ChaptersHint` with a nonzero `-EpisodeStart` and `-EpisodeEnd` to select titles with that exact chapter count, in disc scan order. By default, the number of matches must equal the number of requested episodes. Add `-TakeFirstMatchingHints` to take the first matching titles if there are extras. If the hint can't fill the requested batch, Ripstation falls back to normal title selection.
+
+```powershell
+.\rip.ps1 -MediaName "My Show" -OutputPath "S:\Plex\Media\TV" -Season 2 -EpisodeStart 1 -EpisodeEnd 4 -ChaptersHint 5 -TakeFirstMatchingHints
+```
+
 ## Project Structure
 
 ```
