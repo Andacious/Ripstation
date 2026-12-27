@@ -35,20 +35,21 @@ Clone the repository and run `rip.ps1` from the repo root:
 | `-Season`           | `0`                  | Season number (enables TV episode naming)         |
 | `-EpisodeStart`     | `0`                  | First episode number                              |
 | `-EpisodeEnd`       | `0`                  | Last episode number                               |
+| `-AutoChoose`       | *(prompt)*           | Auto-select a title: `Longest`, `Shortest`, `First`, or `Last` |
 | `-Eject`            | *off*                | Eject the disc drive when finished                |
 | `-Debug`            | *off*                | Re-import modules and enable debug output         |
 
 ## How It Works
 
 1. **Scan** — MakeMKV scans the disc in robot mode and returns title metadata (name, duration, size, chapters). Titles shorter than 10 minutes are ignored.
-2. **Select** — If one title is found it is auto-selected; otherwise you are prompted to enter comma-separated title IDs.
-3. **Rip** — Each selected title is ripped to an intermediate MKV file via MakeMKV.
+2. **Select** — If a chapter hint fills the requested TV batch, those titles are used. Otherwise, `-AutoChoose` can pick a single title (`Longest`, `Shortest`, `First`, or `Last`). Without either, a single available title is selected automatically or you are prompted for comma-separated title IDs.
+3. **Rip** — MakeMKV writes each selected title to a per-disc staging directory under `-IntermediatePath`. Ripstation encodes the actual MKV it finds there, even if its name differs from the scan.
 4. **Encode** — HandBrakeCLI transcodes the MKV to M4V using the included Plex preset (H.264 NVENC, MP4 container, chapter markers, audio passthrough with AAC fallback).
 5. **Organize** — Output files are named automatically:
    - **Movies:** `OutputPath\Movie Name.m4v`
    - **TV:** `OutputPath\Show Name\Season 01\Show Name - s01e05.m4v`
    - Colons in a supplied media name become hyphens in the output path.
-6. **Cleanup** — Intermediate MKV files are deleted after a successful encode.
+6. **Cleanup** — The intermediate MKV and any empty per-disc staging directory are deleted after a successful encode.
 7. **Eject** *(optional)* — The disc drive is ejected via the `-Eject` switch.
 
 ### TV batch title selection
@@ -69,7 +70,8 @@ ripstation-1/
 ├── src/
 │   ├── Andacious.Ripstation.psd1  # Module manifest
 │   └── modules/
-│       ├── Andacious.Ripstation.psm1            # Core orchestration & classes
+│       ├── Andacious.Ripstation.psm1            # Core orchestration
+│       ├── Andacious.Ripstation.Classes.psm1    # Disc and title metadata types
 │       ├── Andacious.Ripstation.MakeMkv.psm1    # MakeMKV integration
 │       ├── Andacious.Ripstation.HandBrake.psm1  # HandBrake integration
 │       └── Andacious.Ripstation.Utility.psm1    # File naming & helpers

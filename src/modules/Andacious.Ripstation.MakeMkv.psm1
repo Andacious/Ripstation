@@ -1,3 +1,5 @@
+using module .\Andacious.Ripstation.Classes.psm1
+
 $ErrorActionPreference = 'Stop'
 $InformationPreference = 'Continue'
 Set-StrictMode -Version 3.0
@@ -46,7 +48,7 @@ function Get-DiskAndTitleInfo
     $titleInfo = [ordered]@{}
     $scanningMessage = "Scanning disk $DiskNumber for titles..."
 
-    $lastScanStatus = ''
+    $lastScanStatus = 'Starting scan...'
     & $MakeMkvExe --robot --cache=1024 --messages=-stdout --progress=-same --minlength=600 info disc:$DiskNumber | ForEach-Object `
     {
         $line = [string]$_
@@ -73,7 +75,7 @@ function Get-DiskAndTitleInfo
         }
         elseif ($Progress -and $line.StartsWith('PRGV') -and $line -match '^PRGV:(?<Current>[0-9]+),(?<Total>[0-9]+),(?<Max>[0-9]+)$')
         {
-            $percent = ([int]$Matches.Total / [int]$Matches.Max) * 100
+            $percent = if ([int]$Matches.Max -gt 0) { ([int]$Matches.Total / [int]$Matches.Max) * 100 } else { 0 }
             Write-Progress -Activity $scanningMessage -Status $lastScanStatus -PercentComplete $percent
         }
         elseif ($Progress -and $line.StartsWith('PRG') -and $line -match '^PRG[CT]:(?<Code>[0-9]+),(?<Id>[0-9]+),"(?<Name>.+)"$')
@@ -153,19 +155,27 @@ function Backup-Title
     )
 
     $rippingMessage = "Ripping title $TitleId to: $OutputPath"
-    $lastRipStatus = ''
+    $lastRipStatus = 'Starting rip...'
+    $saveFailed = $false
+    $saveFailedMessage = ''
 
     if ($PSCmdlet.ShouldProcess("Title $TitleId from disk $DiskNumber", 'Rip to MKV'))
     {
-        & $MakeMkvExe --robot --noscan --cache=1024 --messages=-stdout --progress=-same --minlength=600 mkv disc:$DiskNumber $TitleId $OutputPath | ForEach-Object `
+        & $MakeMkvExe --robot --cache=1024 --messages=-stdout --progress=-same --minlength=600 mkv disc:$DiskNumber $TitleId $OutputPath | ForEach-Object `
         {
             $line = [string]$_
 
             Write-Debug $line
 
-            if ($Progress -and $line.StartsWith('PRGV') -and $line -match '^PRGV:(?<Current>[0-9]+),(?<Total>[0-9]+),(?<Max>[0-9]+)$')
+            # MSG:5003 = "Failed to save title N to file" — MakeMKV exits 0 even on failure
+            if ($line -match '^MSG:5003,[^,]+,[^,]+,"(?<Msg>[^"]+)"')
             {
-                $percent = ([int]$Matches.Total / [int]$Matches.Max) * 100
+                $saveFailed = $true
+                $saveFailedMessage = $Matches.Msg
+            }
+            elseif ($Progress -and $line.StartsWith('PRGV') -and $line -match '^PRGV:(?<Current>[0-9]+),(?<Total>[0-9]+),(?<Max>[0-9]+)$')
+            {
+                $percent = if ([int]$Matches.Max -gt 0) { ([int]$Matches.Total / [int]$Matches.Max) * 100 } else { 0 }
                 Write-Progress -Activity $rippingMessage -Status $lastRipStatus -PercentComplete $percent
             }
             elseif ($Progress -and $line.StartsWith('PRG') -and $line -match '^PRG[CT]:(?<Code>[0-9]+),(?<Id>[0-9]+),"(?<Name>.+)"$')
@@ -183,6 +193,11 @@ function Backup-Title
         if ($LASTEXITCODE -ne 0)
         {
             throw "MakeMKV execution failed; result code: $LASTEXITCODE"
+        }
+
+        if ($saveFailed)
+        {
+            throw "MakeMKV failed to save title - possible read errors on disc. Details: $saveFailedMessage"
         }
 
         Write-Information "MakeMKV execution succeeded; wrote MKV to: $OutputPath"

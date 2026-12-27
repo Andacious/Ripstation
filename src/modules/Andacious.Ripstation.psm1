@@ -1,3 +1,5 @@
+using module .\Andacious.Ripstation.Classes.psm1
+
 $ErrorActionPreference = 'Stop'
 $InformationPreference = 'Continue'
 Set-StrictMode -Version 3.0
@@ -70,21 +72,43 @@ function Backup-DiskMedia
         $MediaName = Get-TitleFileName $name
     }
 
-    $mkvPath = "$IntermediatePath\$($Title.FileName)"
-    Write-Information "Ripping title $($Title.Id) - '$MediaName' to: $mkvPath"
+    $diskIntermediatePath = Join-Path $IntermediatePath $Disk.Id
+    Write-Information "Ripping title $($Title.Id) - '$MediaName' to staging path: $diskIntermediatePath"
 
-    if (Test-Path $mkvPath)
+    if (-not (Test-Path $diskIntermediatePath))
     {
-        if ($PSCmdlet.ShouldProcess($mkvPath, 'Delete existing file'))
+        New-Item $diskIntermediatePath -ItemType Directory -Force | Out-Null
+    }
+
+    # Remove any pre-existing MKV with the scanned filename before ripping
+    $expectedMkvPath = Join-Path $diskIntermediatePath $Title.FileName
+    if (Test-Path $expectedMkvPath)
+    {
+        if ($PSCmdlet.ShouldProcess($expectedMkvPath, 'Delete existing file'))
         {
-            Write-Warning "Deleting existing file: $mkvPath"
-            Remove-Item $mkvPath -Force
+            Write-Warning "Deleting existing file: $expectedMkvPath"
+            Remove-Item $expectedMkvPath -Force
         }
     }
 
+    $mkvPath = $null
+
     if ($PSCmdlet.ShouldProcess("Title $($Title.Id)", 'Rip to MKV'))
     {
-        Backup-Title -TitleId $Title.Id -OutputPath $IntermediatePath -DiskNumber $Disk.Id -Progress
+        Backup-Title -TitleId $Title.Id -OutputPath $diskIntermediatePath -DiskNumber $Disk.Id -Progress
+
+        # Discover the actual file MakeMKV wrote — its name may differ from Title.FileName
+        $mkvFiles = @(Get-ChildItem -Path $diskIntermediatePath -Filter '*.mkv' -File)
+        if ($mkvFiles.Count -eq 0)
+        {
+            throw "MakeMKV reported success but no MKV file was found in: $diskIntermediatePath"
+        }
+        if ($mkvFiles.Count -gt 1)
+        {
+            throw "Multiple MKV files found in: $diskIntermediatePath (expected exactly one)"
+        }
+        $mkvPath = $mkvFiles[0].FullName
+        Write-Information "Found MKV at: $mkvPath"
     }
 
     $m4vPath = Get-MediaFilePath $OutputPath $MediaName $Season $Episode
@@ -105,60 +129,19 @@ function Backup-DiskMedia
         New-Item $m4vDirectory -ItemType Directory -Force | Out-Null
     }
 
-    if ($PSCmdlet.ShouldProcess($m4vPath, 'Convert to M4V'))
+    if ($mkvPath -and $PSCmdlet.ShouldProcess($m4vPath, 'Convert to M4V'))
     {
         Convert-Video -InputFile $mkvPath -OutputFile $m4vPath
-    }
 
-    ## Remove intermediate MKV file if Handbrake succeeds
-    if ((Test-Path $mkvPath) -and $PSCmdlet.ShouldProcess($mkvPath, 'Delete intermediate MKV'))
-    {
-        Remove-Item $mkvPath -Force
-    }
-}
-
-class Disk
-{
-    [int]$Id
-    [string]$Type
-    [string]$Name
-    [string]$AlternateName
-
-    Disk ([Hashtable] $RawDiskInfo)
-    {
-        if (!$RawDiskInfo)
+        if ((Test-Path -LiteralPath $mkvPath) -and $PSCmdlet.ShouldProcess($mkvPath, 'Delete intermediate MKV'))
         {
-            throw 'Parameter RawDiskInfo required'
+            Remove-Item -LiteralPath $mkvPath -Force
         }
 
-        $this.Id = [int]$RawDiskInfo['33']
-        $this.Type = $RawDiskInfo['1']
-        $this.Name = $RawDiskInfo['2']
-        $this.AlternateName = $RawDiskInfo['30']
-    }
-}
-
-class Title
-{
-    [int]$Id
-    [string]$Name
-    [string]$FileName
-    [int]$Chapters
-    [timespan]$Duration
-    [long]$SizeInBytes
-
-    Title ([Hashtable] $RawTitleInfo)
-    {
-        if (!$RawTitleInfo)
+        if (-not (Get-ChildItem -LiteralPath $diskIntermediatePath -Force | Select-Object -First 1) -and
+            $PSCmdlet.ShouldProcess($diskIntermediatePath, 'Delete empty intermediate staging directory'))
         {
-            throw 'Parameter RawDiskInfo required'
+            [IO.Directory]::Delete((Convert-Path -LiteralPath $diskIntermediatePath))
         }
-
-        $this.Id = [int]$RawTitleInfo['33']
-        $this.Name = $RawTitleInfo['2']
-        $this.FileName = $RawTitleInfo['27']
-        $this.Chapters = [int]$RawTitleInfo['8']
-        $this.Duration = $RawTitleInfo['9'] ?? [timespan]::Zero
-        $this.SizeInBytes = [long]$RawTitleInfo['11']
     }
 }

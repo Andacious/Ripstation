@@ -1,30 +1,32 @@
-using module ..\src\Andacious.Ripstation.psd1
-
 Describe 'rip.ps1 title selection' {
     BeforeAll {
         $rip = Join-Path $PSScriptRoot '..\rip.ps1'
+        Import-Module (Join-Path $PSScriptRoot '..\src\Andacious.Ripstation.psd1')
+        $backup = Get-Command Backup-DiskMedia
+        $diskType = $backup.Parameters.Disk.ParameterType
+        $titleType = $backup.Parameters.Title.ParameterType
     }
 
     BeforeEach {
         $testState = @{
-            Disk = [Disk]::new(@{ '2' = 'Test disc' })
+            Disk = $diskType::new(@{ '2' = 'Test disc' })
             Titles = @(
-                [Title]::new(@{ '33' = '7'; '8' = '5' })
-                [Title]::new(@{ '33' = '3'; '8' = '2' })
-                [Title]::new(@{ '33' = '0'; '8' = '5' })
-                [Title]::new(@{ '33' = '1'; '8' = '5' })
+                $titleType::new(@{ '33' = '7'; '8' = '5'; '9' = '00:20:00' })
+                $titleType::new(@{ '33' = '3'; '8' = '2'; '9' = '00:30:00' })
+                $titleType::new(@{ '33' = '0'; '8' = '5'; '9' = '00:10:00' })
+                $titleType::new(@{ '33' = '1'; '8' = '5'; '9' = '00:25:00' })
             )
             Rips = [System.Collections.Generic.List[string]]::new()
         }
         Mock Import-Module {} -ParameterFilter { $Name -eq '.\src\Andacious.Ripstation.psd1' }
         Mock Get-DiskAndTitleInfo { return $testState.Disk, $testState.Titles }
-        Mock Backup-DiskMedia { $testState.Rips.Add("$($Title.Id):${Season}:$Episode") }
+        Mock Backup-DiskMedia { $testState.Rips.Add("$($Title.Id):${Season}:$Episode") } -RemoveParameterType Title,Disk
         Mock Read-Host { '3,1' }
         Mock Write-Warning {}
     }
 
-    It 'assigns exact chapter matches to episodes in scan order and forwards the season' {
-        & $rip -MediaName 'Show' -Season 2 -EpisodeStart 4 -EpisodeEnd 6 -ChaptersHint 5
+    It 'uses exact chapter matches before AutoChoose and forwards the season in scan order' {
+        & $rip -MediaName 'Show' -Season 2 -EpisodeStart 4 -EpisodeEnd 6 -ChaptersHint 5 -AutoChoose Longest
 
         ($testState.Rips -join ',') | Should -Be '7:2:4,0:2:5,1:2:6'
         Should -Not -Invoke Read-Host
@@ -76,5 +78,19 @@ Describe 'rip.ps1 title selection' {
 
         ($testState.Rips -join ',') | Should -Be '3:2:5,1:2:4'
         Should -Invoke Read-Host -Exactly 1
+    }
+
+    It 'uses AutoChoose <Strategy> when the chapter hint does not match' -TestCases @(
+        @{ Strategy = 'Longest'; TitleId = 3 }
+        @{ Strategy = 'Shortest'; TitleId = 0 }
+        @{ Strategy = 'First'; TitleId = 7 }
+        @{ Strategy = 'Last'; TitleId = 1 }
+    ) {
+        param($Strategy, $TitleId)
+
+        & $rip -MediaName 'Show' -Season 2 -EpisodeStart 4 -EpisodeEnd 4 -ChaptersHint 8 -AutoChoose $Strategy
+
+        ($testState.Rips -join ',') | Should -Be "${TitleId}:2:4"
+        Should -Not -Invoke Read-Host
     }
 }

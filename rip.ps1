@@ -1,5 +1,3 @@
-using module .\src\Andacious.Ripstation.psd1
-
 [CmdletBinding()]
 param
 (
@@ -10,6 +8,8 @@ param
     [int]$Season = 0,
     [int]$EpisodeStart = 0,
     [int]$EpisodeEnd = 0,
+    [ValidateSet('Longest', 'Shortest', 'First', 'Last')]
+    [string]$AutoChoose = '',
     [switch]$Eject,
     [int]$ChaptersHint = 0,
     [switch]$TakeFirstMatchingHints
@@ -57,7 +57,19 @@ if ($ChaptersHint -ne 0 -and $EpisodeStart -ne 0 -and $EpisodeEnd -ne 0 -and $Ep
 
 if ($titles.Count -eq 0)
 {
-    if ($titleInfo.Count -eq 1)
+    if ($AutoChoose)
+    {
+        $selected = switch ($AutoChoose)
+        {
+            'Longest'  { $titleInfo | Sort-Object Duration -Descending | Select-Object -First 1 }
+            'Shortest' { $titleInfo | Sort-Object Duration | Select-Object -First 1 }
+            'First'    { $titleInfo | Select-Object -First 1 }
+            'Last'     { $titleInfo | Select-Object -Last 1 }
+        }
+        $titles = ,[string]$selected.Id
+        Write-Host "Auto-selected title $($selected.Id) ($AutoChoose): $($selected.FileName) - $($selected.Duration)" -ForegroundColor Cyan
+    }
+    elseif ($titleInfo.Count -eq 1)
     {
         $titles = ,[string]$titleInfo[0].Id
         Write-Warning "Only one title was found on disk $diskNumber; defaulting to title $titles"
