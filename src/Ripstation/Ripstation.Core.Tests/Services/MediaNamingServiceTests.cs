@@ -65,6 +65,16 @@ public class MediaNamingServiceTests
         Assert.Equal(@"C:\Output\Inception.m4v", path);
     }
 
+    [Theory]
+    [InlineData(0, 0, @"C:\Output\Star Trek- Voyager.m4v")]
+    [InlineData(2, 3, @"C:\Output\Star Trek- Voyager\Season 02\Star Trek- Voyager - s02e03.m4v")]
+    public void GetMediaFilePath_ReplacesColonsInMovieAndTvNames(int season, int episode, string expected)
+    {
+        var path = _sut.GetMediaFilePath(@"C:\Output", "Star Trek: Voyager", season, episode);
+
+        Assert.Equal(expected, path);
+    }
+
     [Fact]
     public void GetMediaFilePath_TvShow_ReturnsSeasonEpisodeFormat()
     {

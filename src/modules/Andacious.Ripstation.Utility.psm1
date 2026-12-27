@@ -82,20 +82,21 @@ function Get-MediaFilePath
         [int]$episode
     )
     $path = $outputPath
+    $fileName = $mediaName.Replace(':', '-')
 
     if ($mediaName -and $season -and $episode)
     {
         $seasonNumber = "$season".PadLeft(2, '0')
         $episodeNumber = "$episode".PadLeft(2, '0')
 
-        $path = Join-Path $path $mediaName
+        $path = Join-Path $path $fileName
         $path = Join-Path $path "Season $seasonNumber"
 
-        $file = "$mediaName - s$($seasonNumber)e$($episodeNumber).m4v"
+        $file = "$fileName - s$($seasonNumber)e$($episodeNumber).m4v"
     }
     else
     {
-        $file = "$mediaName.m4v"
+        $file = "$fileName.m4v"
     }
 
     return (Join-Path $path $file)

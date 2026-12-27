@@ -47,6 +47,7 @@ Clone the repository and run `rip.ps1` from the repo root:
 5. **Organize** — Output files are named automatically:
    - **Movies:** `OutputPath\Movie Name.m4v`
    - **TV:** `OutputPath\Show Name\Season 01\Show Name - s01e05.m4v`
+   - Colons in a supplied media name become hyphens in the output path.
 6. **Cleanup** — Intermediate MKV files are deleted after a successful encode.
 7. **Eject** *(optional)* — The disc drive is ejected via the `-Eject` switch.
 
