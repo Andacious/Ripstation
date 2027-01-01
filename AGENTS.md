@@ -14,9 +14,9 @@
 - `src\modules\` contains the PowerShell orchestration, metadata classes, MakeMKV and HandBrake integrations, and utility functions.
 - `src\Andacious.Ripstation.psd1` defines the PowerShell module exports.
 - `tests\` contains Pester tests for the PowerShell implementation.
-- `Ripstation.slnx` contains the .NET solution under `src\Ripstation\`: the WinUI app, abstractions, core services, models, and their test projects.
+- `Ripstation.slnx` contains the .NET solution under `src\Ripstation\`: the Terminal.Gui app, abstractions, core services, models, and their test projects.
 - `presets\Plex.json` is the shared HandBrake preset, also copied into the app output.
-- `README.md` documents the PowerShell workflow; `docs\makemkvcon.md` provides MakeMKV CLI reference material.
+- `README.md` documents the terminal app (launch, controls, and encode concurrency) and the separate PowerShell workflow; `docs\makemkvcon.md` provides MakeMKV CLI reference material.
 
 ## Implementation guidelines
 
@@ -30,9 +30,9 @@
 
 ## Validation
 
-- Run commands from the worktree root on Windows. The PowerShell workflow requires PowerShell 7.1+; the .NET projects target .NET 10, and the desktop app uses WinUI.
+- Run commands from the worktree root on Windows. The PowerShell workflow requires PowerShell 7.1+; the terminal app uses .NET 10 and runs in an interactive 64-bit Windows terminal.
 - For PowerShell changes, run the relevant Pester test files. The full PowerShell suite is `Invoke-Pester .\tests\`.
 - For .NET changes, run the affected test project with `dotnet test`, for example `dotnet test .\src\Ripstation\Ripstation.Core.Tests\Ripstation.Core.Tests.csproj`.
-- For app or cross-project changes, build the solution with `dotnet build .\Ripstation.slnx` in a Windows environment with the required .NET and WinUI tooling.
+- For app or cross-project changes, build the solution with `dotnet build .\Ripstation.slnx` and validate with `dotnet test .\Ripstation.slnx`. Use fake drive and tool services to exercise terminal workflows and concurrency without invoking MakeMKV or HandBrake.
 - Add focused regression tests for changed behavior using the existing Pester or xUnit test suites. Documentation-only changes do not require application builds or tests.
 - Report validation failures or missing prerequisites accurately; do not claim that unrun checks passed.

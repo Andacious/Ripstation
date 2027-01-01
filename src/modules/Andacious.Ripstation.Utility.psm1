@@ -27,10 +27,7 @@ function Get-TitleFileName
         [string]$fileName
     )
 
-    $invalidFileChars = [IO.Path]::GetInvalidFileNameChars() -join ''
-    $invalidPathChars = [IO.Path]::GetInvalidPathChars() -join ''
-    $regexChars = [RegEx]::Escape($invalidFileChars + $invalidPathChars)
-    $safeFileName = ($fileName -replace "[$regexChars]")
+    $safeFileName = Remove-InvalidFileNameCharacters $fileName
     $spacedFileName = ($safeFileName -replace '_', ' ')
     return [CultureInfo]::CurrentCulture.TextInfo.ToTitleCase($spacedFileName.ToLower())
 }
@@ -43,7 +40,8 @@ function Get-MediaFilePath
 
     .DESCRIPTION
     Creates a properly formatted file path for media files, supporting both
-    TV show episodes (with season/episode numbers) and movies.
+    TV show episodes (with season/episode numbers) and movies. Replaces colons
+    in the media name with hyphens and removes other invalid filename characters.
 
     .PARAMETER outputPath
     The base output directory path.
@@ -82,9 +80,13 @@ function Get-MediaFilePath
         [int]$episode
     )
     $path = $outputPath
-    $fileName = $mediaName.Replace(':', '-')
+    $fileName = Remove-InvalidFileNameCharacters ($mediaName.Replace(':', '-'))
+    if ([string]::IsNullOrWhiteSpace($fileName) -or $fileName -in '.', '..')
+    {
+        throw "Media name '$mediaName' does not contain a usable filename."
+    }
 
-    if ($mediaName -and $season -and $episode)
+    if ($season -and $episode)
     {
         $seasonNumber = "$season".PadLeft(2, '0')
         $episodeNumber = "$episode".PadLeft(2, '0')
@@ -100,6 +102,14 @@ function Get-MediaFilePath
     }
 
     return (Join-Path $path $file)
+}
+
+function Remove-InvalidFileNameCharacters([string]$fileName)
+{
+    $invalidFileChars = [IO.Path]::GetInvalidFileNameChars() -join ''
+    $invalidPathChars = [IO.Path]::GetInvalidPathChars() -join ''
+    $regexChars = [RegEx]::Escape($invalidFileChars + $invalidPathChars)
+    return ($fileName -replace "[$regexChars]")
 }
 
 function Open-DiskDrive

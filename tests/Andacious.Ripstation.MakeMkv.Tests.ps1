@@ -77,4 +77,32 @@ exit 0
             $stage | Should -Not -Exist
         }
     }
+
+    It 'replaces only the exact Windows output file for <MediaName>' -TestCases @(
+        @{ MediaName = 'The Hunger Games: Catching Fire'; OutputName = 'The Hunger Games- Catching Fire'; OtherName = 'The Hunger Games.m4v' }
+        @{ MediaName = 'Movie: [1]'; OutputName = 'Movie- [1]'; OtherName = 'Movie- 1.m4v' }
+    ) {
+        param($MediaName, $OutputName, $OtherName)
+
+        $disk, $titles = Get-DiskAndTitleInfo -DiskNumber 4 -MakeMkvExe $makeMkv
+        $expected = Join-Path $TestDrive "$OutputName.m4v"
+        $other = Join-Path $TestDrive $OtherName
+        Set-Content -LiteralPath $expected -Value 'old output'
+        Set-Content -LiteralPath $other -Value 'keep this'
+        Mock Backup-Title -ModuleName Andacious.Ripstation {
+            Set-Content -LiteralPath (Join-Path $OutputPath 'actual [1].mkv') -Value 'staged input'
+        }
+        Mock Convert-Video -ModuleName Andacious.Ripstation {
+            Test-Path -LiteralPath $OutputFile | Should -BeFalse
+            Set-Content -LiteralPath $OutputFile -Value 'new output'
+        }
+
+        Backup-DiskMedia -Title $titles[0] -Disk $disk -MediaName $MediaName -IntermediatePath $TestDrive -OutputPath $TestDrive
+
+        Should -Invoke Convert-Video -ModuleName Andacious.Ripstation -Exactly 1 -ParameterFilter {
+            $InputFile -eq (Join-Path $TestDrive '4\actual [1].mkv') -and $OutputFile -eq $expected
+        }
+        Get-Content -LiteralPath $expected | Should -BeExactly 'new output'
+        Get-Content -LiteralPath $other | Should -BeExactly 'keep this'
+    }
 }

@@ -21,7 +21,8 @@ public class MainViewModelTests
             naming ?? new MediaNamingService(),
             driveService ?? new FakeDriveService(),
             settings ?? new GlobalSettings(),
-            dispatcher: new SynchronousDispatcher());
+            dispatcher: new SynchronousDispatcher(),
+            fileSystem: new FakeFileSystem());
     }
 
     private static TitleViewModel MakeSelectedTitle(int id = 0)

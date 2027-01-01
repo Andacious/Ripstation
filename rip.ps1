@@ -25,7 +25,7 @@ if ($PSBoundParameters.ContainsKey('Debug') -and $PSBoundParameters.Debug)
     Get-Module Andacious.Ripstation.* | Remove-Module -Force
 }
 
-Import-Module .\src\Andacious.Ripstation.psd1 -Force
+Import-Module (Join-Path $PSScriptRoot 'src\Andacious.Ripstation.psd1') -Force
 
 $scanningMessage = "Scanning disk $DiskNumber for titles..."
 Write-Host $scanningMessage -ForegroundColor Cyan

@@ -72,22 +72,23 @@ function Backup-DiskMedia
         $MediaName = Get-TitleFileName $name
     }
 
+    $m4vPath = Get-MediaFilePath $OutputPath $MediaName $Season $Episode
     $diskIntermediatePath = Join-Path $IntermediatePath $Disk.Id
     Write-Information "Ripping title $($Title.Id) - '$MediaName' to staging path: $diskIntermediatePath"
 
-    if (-not (Test-Path $diskIntermediatePath))
+    if (-not (Test-Path -LiteralPath $diskIntermediatePath))
     {
         New-Item $diskIntermediatePath -ItemType Directory -Force | Out-Null
     }
 
     # Remove any pre-existing MKV with the scanned filename before ripping
     $expectedMkvPath = Join-Path $diskIntermediatePath $Title.FileName
-    if (Test-Path $expectedMkvPath)
+    if (Test-Path -LiteralPath $expectedMkvPath -PathType Leaf)
     {
         if ($PSCmdlet.ShouldProcess($expectedMkvPath, 'Delete existing file'))
         {
             Write-Warning "Deleting existing file: $expectedMkvPath"
-            Remove-Item $expectedMkvPath -Force
+            Remove-Item -LiteralPath $expectedMkvPath -Force
         }
     }
 
@@ -98,7 +99,7 @@ function Backup-DiskMedia
         Backup-Title -TitleId $Title.Id -OutputPath $diskIntermediatePath -DiskNumber $Disk.Id -Progress
 
         # Discover the actual file MakeMKV wrote — its name may differ from Title.FileName
-        $mkvFiles = @(Get-ChildItem -Path $diskIntermediatePath -Filter '*.mkv' -File)
+        $mkvFiles = @(Get-ChildItem -LiteralPath $diskIntermediatePath -Filter '*.mkv' -File)
         if ($mkvFiles.Count -eq 0)
         {
             throw "MakeMKV reported success but no MKV file was found in: $diskIntermediatePath"
@@ -111,20 +112,19 @@ function Backup-DiskMedia
         Write-Information "Found MKV at: $mkvPath"
     }
 
-    $m4vPath = Get-MediaFilePath $OutputPath $MediaName $Season $Episode
     Write-Information "Encoding title $($Title.Id) - '$MediaName' to: $m4vPath"
 
-    if (Test-Path $m4vPath)
+    if (Test-Path -LiteralPath $m4vPath -PathType Leaf)
     {
         if ($PSCmdlet.ShouldProcess($m4vPath, 'Delete existing file'))
         {
             Write-Warning "Deleting existing file: $m4vPath"
-            Remove-Item $m4vPath -Force
+            Remove-Item -LiteralPath $m4vPath -Force
         }
     }
 
     $m4vDirectory = Split-Path $m4vPath -Parent
-    if (-not (Test-Path $m4vDirectory))
+    if (-not (Test-Path -LiteralPath $m4vDirectory))
     {
         New-Item $m4vDirectory -ItemType Directory -Force | Out-Null
     }

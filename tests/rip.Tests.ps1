@@ -1,7 +1,8 @@
 Describe 'rip.ps1 title selection' {
     BeforeAll {
-        $rip = Join-Path $PSScriptRoot '..\rip.ps1'
-        Import-Module (Join-Path $PSScriptRoot '..\src\Andacious.Ripstation.psd1')
+        $rip = (Resolve-Path (Join-Path $PSScriptRoot '..\rip.ps1')).Path
+        $manifest = Join-Path (Split-Path $rip -Parent) 'src\Andacious.Ripstation.psd1'
+        Import-Module $manifest
         $backup = Get-Command Backup-DiskMedia
         $diskType = $backup.Parameters.Disk.ParameterType
         $titleType = $backup.Parameters.Title.ParameterType
@@ -18,11 +19,22 @@ Describe 'rip.ps1 title selection' {
             )
             Rips = [System.Collections.Generic.List[string]]::new()
         }
-        Mock Import-Module {} -ParameterFilter { $Name -eq '.\src\Andacious.Ripstation.psd1' }
+        Mock Import-Module {}
         Mock Get-DiskAndTitleInfo { return $testState.Disk, $testState.Titles }
         Mock Backup-DiskMedia { $testState.Rips.Add("$($Title.Id):${Season}:$Episode") } -RemoveParameterType Title,Disk
         Mock Read-Host { '3,1' }
         Mock Write-Warning {}
+    }
+
+    It 'loads the manifest next to the script rather than from the caller directory' {
+        Push-Location -LiteralPath $TestDrive
+        try {
+            & $rip -MediaName 'Movie: Subtitle' -AutoChoose First
+        } finally {
+            Pop-Location
+        }
+
+        Should -Invoke Import-Module -Exactly 1 -ParameterFilter { $Name -eq $manifest -and $Force }
     }
 
     It 'uses exact chapter matches before AutoChoose and forwards the season in scan order' {

@@ -2,6 +2,11 @@ using Ripstation.Services;
 
 namespace Ripstation.Core.Tests.Helpers;
 
+internal sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+{
+    public void Report(T value) => report(value);
+}
+
 /// <summary>
 /// Fake IProcessRunner that lets tests specify lines to deliver on stdout and
 /// a controlled exit code. Calls the stdout handler synchronously for each line.

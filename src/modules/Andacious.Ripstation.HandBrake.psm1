@@ -38,7 +38,7 @@ function Convert-Video
     (
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
-        [ValidateScript({ Test-Path $_ })]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
         [string]$InputFile,
 
         [Parameter(Mandatory)]
@@ -69,7 +69,7 @@ function Convert-Video
         {
             throw "HandBrake execution failed; result code: $LASTEXITCODE"
         }
-        elseif (-not (Test-Path $OutputFile))
+        elseif (-not (Test-Path -LiteralPath $OutputFile -PathType Leaf))
         {
             throw "HandBrake execution failed; output file was not created: $OutputFile"
         }

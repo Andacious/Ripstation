@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Ripstation.Services;
@@ -15,13 +16,8 @@ public partial class DriveViewModel : ObservableObject
     private readonly IMediaNamingService _naming;
     private readonly IDriveService _driveService;
     private readonly IFileSystem _fs;
-    private readonly Action<string> _sharedLog;
-
-    private CancellationTokenSource? _scanCts;
-    private CancellationTokenSource? _ripCts;
-
-    // Active rip task — returned to RipAll so Task.WhenAll can track it
-    private Task _activeRipTask = Task.CompletedTask;
+    private readonly DriveOperations _operations;
+    private readonly Func<IRipEngineSettings, (IMakeMkvService MakeMkv, IHandBrakeService HandBrake)>? _operationServices;
 
     // ── Disc identity ──────────────────────────────────────────────────────────
 
@@ -29,6 +25,7 @@ public partial class DriveViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(TabHeader))]
     [NotifyPropertyChangedFor(nameof(RadioGroupName))]
     [NotifyCanExecuteChangedFor(nameof(ScanCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RipStandaloneCommand))]
     private int _diskNumber;
 
     public string RadioGroupName => $"MediaType_{DiskNumber}";
@@ -116,12 +113,35 @@ public partial class DriveViewModel : ObservableObject
     [ObservableProperty] private int _ripProgress;
     [ObservableProperty] private string _ripStatus = string.Empty;
 
+    private DrivePhase _phase;
+    public DrivePhase Phase
+    {
+        get => _phase;
+        private set
+        {
+            if (!SetProperty(ref _phase, value)) return;
+            ScanCommand.NotifyCanExecuteChanged();
+            RipStandaloneCommand.NotifyCanExecuteChanged();
+            EjectCommand.NotifyCanExecuteChanged();
+            SelectAllCommand.NotifyCanExecuteChanged();
+            DeselectAllCommand.NotifyCanExecuteChanged();
+        }
+    }
+
+    private long? _operationId;
+    public long? OperationId
+    {
+        get => _operationId;
+        private set => SetProperty(ref _operationId, value);
+    }
+
     public bool IsRipStatusIdleVisible => !IsRipping && !string.IsNullOrEmpty(RipStatus);
     partial void OnRipStatusChanged(string value) => OnPropertyChanged(nameof(IsRipStatusIdleVisible));
 
     // ── Titles ─────────────────────────────────────────────────────────────────
 
     public ObservableCollection<TitleViewModel> Titles { get; } = [];
+    private readonly HashSet<TitleViewModel> _observedTitles = [];
 
     public bool HasTitles => Titles.Count > 0;
 
@@ -133,7 +153,6 @@ public partial class DriveViewModel : ObservableObject
 
     public bool HasSelectedTitles => SelectedTitleCount > 0;
     public string SelectedTitleCountText => $"{SelectedTitleCount} title(s) selected";
-    partial void OnSelectedTitleCountChanged(int value) => OnPropertyChanged(nameof(HasSelectedTitles));
 
     // ── Derived ────────────────────────────────────────────────────────────────
 
@@ -153,7 +172,7 @@ public partial class DriveViewModel : ObservableObject
         }
     }
 
-    private bool IsIdle => !IsScanning && !IsRipping;
+    private bool IsIdle => Phase == DrivePhase.Idle && !IsScanning && !IsRipping;
 
     // ── Constructor ────────────────────────────────────────────────────────────
 
@@ -167,6 +186,23 @@ public partial class DriveViewModel : ObservableObject
         Action<string> sharedLog,
         string driveLetter = "",
         IFileSystem? fileSystem = null)
+        : this(diskNumber, settings, makeMkv, handBrake, naming, driveService,
+            new DriveOperations(settings, (_, _, text) => sharedLog(text)), driveLetter, fileSystem)
+    {
+        settings.PropertyChanged += (_, _) => NotifySettingsChanged();
+    }
+
+    internal DriveViewModel(
+        int diskNumber,
+        GlobalSettings settings,
+        IMakeMkvService makeMkv,
+        IHandBrakeService handBrake,
+        IMediaNamingService naming,
+        IDriveService driveService,
+        DriveOperations operations,
+        string driveLetter,
+        IFileSystem? fileSystem,
+        Func<IRipEngineSettings, (IMakeMkvService MakeMkv, IHandBrakeService HandBrake)>? operationServices = null)
     {
         _diskNumber = diskNumber;
         _driveIndex = diskNumber;
@@ -176,21 +212,32 @@ public partial class DriveViewModel : ObservableObject
         _handBrake = handBrake;
         _naming = naming;
         _driveService = driveService;
-        _sharedLog = sharedLog;
+        _operations = operations;
         _fs = fileSystem ?? new FileSystem();
+        _operationServices = operationServices;
 
         // Show the OS volume label immediately so the tab has a name before scanning
         if (!string.IsNullOrEmpty(driveLetter))
             _volumeLabel = driveService.GetVolumeLabel(driveLetter) ?? string.Empty;
 
-        Titles.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasTitles));
-
-        // Refresh CanExecute when global settings change (e.g. user changes HandBrake path)
-        _settings.PropertyChanged += (_, _) =>
+        Titles.CollectionChanged += (_, _) =>
         {
-            ScanCommand.NotifyCanExecuteChanged();
-            RipStandaloneCommand.NotifyCanExecuteChanged();
+            var current = Titles.ToHashSet();
+            foreach (var removed in _observedTitles.Except(current))
+                removed.PropertyChanged -= TitleChanged;
+            foreach (var added in current.Except(_observedTitles))
+                added.PropertyChanged += TitleChanged;
+            _observedTitles.Clear();
+            _observedTitles.UnionWith(current);
+            RefreshSelectedCount();
+            OnPropertyChanged(nameof(HasTitles));
         };
+    }
+
+    internal void NotifySettingsChanged()
+    {
+        ScanCommand.NotifyCanExecuteChanged();
+        RipStandaloneCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>Re-reads the OS volume label (call after Detect Drives to pick up newly inserted discs).</summary>
@@ -203,257 +250,245 @@ public partial class DriveViewModel : ObservableObject
     // ── Scan command ───────────────────────────────────────────────────────────
 
     [RelayCommand(CanExecute = nameof(CanScan))]
-    private async Task ScanAsync()
+    private Task ScanAsync() => _operations.StartScan(this);
+
+    private bool CanScan() => CanStartScan() && !_operations.IsBusy(DiskNumber);
+
+    internal bool CanStartScan() =>
+        IsIdle && DiskNumber >= 0 && !string.IsNullOrWhiteSpace(_settings.MakeMkvExePath);
+
+    internal async Task ExecuteScanAsync(DriveOperation operation, EngineSettings settings)
     {
-        IsScanning = true;
-        ScanProgress = 0;
-        ScanStatus = "Scanning…";
-        DiscName = string.Empty;
-        Titles.Clear();
-        SelectedTitleCount = 0;
-        _scanCts = new CancellationTokenSource();
-
-        var progress = new Progress<(int Percent, string Status)>(p =>
+        var ct = operation.Cancellation.Token;
+        IProgress<(int Percent, string Status)> progress;
+        lock (_operations.SyncRoot)
         {
-            ScanProgress = p.Percent;
-            ScanStatus = p.Status;
-        });
-
-        try
-        {
-            Log($"Scanning disc {DiskNumber}…");
-            var (disk, titles) = await _makeMkv.ScanDiskAsync(
-                DiskNumber.ToString(), progress, Log, _scanCts.Token);
-
-            DiscName = disk.Name;
-            foreach (var t in titles)
+            ScanProgress = 0;
+            ScanStatus = "Scanning…";
+            DiscName = string.Empty;
+            Titles.Clear();
+            progress = _operations.Progress(operation, p =>
             {
-                var vm = new TitleViewModel(t);
-                vm.PropertyChanged += (_, e) =>
-                {
-                    if (e.PropertyName == nameof(TitleViewModel.IsSelected))
-                        RefreshSelectedCount();
-                };
-                Titles.Add(vm);
-            }
+                ScanProgress = p.Percent;
+                ScanStatus = p.Status;
+            });
+        }
 
-            Log($"Found {titles.Count} title(s) on disc {DiskNumber} — {disk.Name}");
+        operation.Log($"Scanning disc {operation.DriveNumber}…");
+        var makeMkv = _operationServices?.Invoke(settings).MakeMkv ?? _makeMkv;
+        var (disk, titles) = await makeMkv.ScanDiskAsync(
+            operation.DriveNumber.ToString(), progress, operation.Log, ct);
+        lock (_operations.SyncRoot)
+        {
+            ct.ThrowIfCancellationRequested();
+            operation.ProgressStage = null;
+            DiscName = disk.Name;
+            foreach (var title in titles)
+                Titles.Add(new TitleViewModel(title));
+
+            operation.Log($"Found {titles.Count} title(s) on disc {operation.DriveNumber} — {disk.Name}");
             ScanStatus = $"{titles.Count} title(s) found";
             ScanProgress = 100;
         }
-        catch (OperationCanceledException)
-        {
-            Log($"Scan cancelled (disc {DiskNumber}).");
-            ScanStatus = "Cancelled";
-        }
-        catch (Exception ex)
-        {
-            Log($"Scan failed (disc {DiskNumber}): {ex.Message}");
-            ScanStatus = "Failed";
-        }
-        finally
-        {
-            IsScanning = false;
-            _scanCts?.Dispose();
-            _scanCts = null;
-        }
     }
-
-    private bool CanScan() => IsIdle && !string.IsNullOrWhiteSpace(_settings.MakeMkvExePath);
 
     // ── Rip commands ───────────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Per-drive Rip button — starts a standalone rip with no external cancellation.
-    /// </summary>
     [RelayCommand(CanExecute = nameof(CanRip))]
     private Task RipStandaloneAsync() => RipAsync(CancellationToken.None);
 
-    /// <summary>
-    /// Called by MainViewModel.RipAllAsync for parallel execution.
-    /// Returns the existing task if this drive is already ripping so that
-    /// Task.WhenAll correctly waits for it.
-    /// </summary>
-    public Task RipAsync(CancellationToken externalCt)
+    public Task RipAsync(CancellationToken externalCt) => _operations.StartRip(this, externalCt);
+
+    internal void BeginOperation(DriveOperation operation)
     {
-        if (!_activeRipTask.IsCompleted)
-            return _activeRipTask; // already running — include in WhenAll
-
-        if (!CanRip()) return Task.CompletedTask;
-
-        _ripCts = new CancellationTokenSource();
-        var linked = CancellationTokenSource.CreateLinkedTokenSource(externalCt, _ripCts.Token);
-
-        _activeRipTask = ExecuteRipCoreAsync(linked.Token)
-            .ContinueWith(_ =>
-            {
-                linked.Dispose();
-                _ripCts?.Dispose();
-                _ripCts = null;
-            }, TaskScheduler.Default);
-
-        return _activeRipTask;
+        OperationId = operation.Id;
+        Phase = operation.IsRip ? DrivePhase.Ripping : DrivePhase.Scanning;
+        if (operation.IsRip)
+            IsRipping = true;
+        else
+            IsScanning = true;
     }
 
-    private async Task ExecuteRipCoreAsync(CancellationToken ct)
+    internal void EndOperation()
     {
-        // Snapshot mutable settings before any await
-        var s = _settings.Snapshot();
+        IsScanning = false;
+        IsRipping = false;
+        Phase = DrivePhase.Idle;
+    }
 
-        var selected = Titles
-            .Where(t => t.IsSelected)
-            .OrderBy(t => t.Id)
-            .ToList();
-
-        List<int> episodes;
-        if (IsTvMode)
+    internal void FinishUnsuccessfully(DriveOperation operation, bool cancelled, string? error = null)
+    {
+        operation.ProgressStage = null;
+        if (operation.IsRip)
         {
-            episodes = Enumerable.Range(EpisodeStart, EpisodeEnd - EpisodeStart + 1).ToList();
-            if (episodes.Count != selected.Count)
-            {
-                Log($"Drive {DiskNumber}: episode/title count mismatch " +
-                    $"({episodes.Count} episodes vs {selected.Count} selected).");
-                return;
-            }
+            RipStatus = cancelled ? "Cancelled" : "Failed";
+            operation.Log(cancelled
+                ? $"[Drive {operation.DriveNumber}] Rip cancelled."
+                : $"[Drive {operation.DriveNumber}] Rip failed: {error}");
         }
         else
         {
-            episodes = selected.Select(_ => 0).ToList();
-        }
-
-        IsRipping = true;
-        RipProgress = 0;
-        RipStatus = string.Empty;
-
-        // Per-drive subdirectory prevents MKV filename collisions across drives
-        var intermediateDir = Path.Combine(s.IntermediatePath, $"disc{DiskNumber}");
-
-        // Pre-flight: ensure the drive/root of both paths is accessible
-        var intermediateRoot = Path.GetPathRoot(s.IntermediatePath);
-        var outputRoot       = Path.GetPathRoot(s.OutputPath);
-
-        if (!string.IsNullOrEmpty(intermediateRoot) && !_fs.DirectoryExists(intermediateRoot))
-        {
-            Log($"[Drive {DiskNumber}] Intermediate path drive '{intermediateRoot}' not found. " +
-                 "Update the 'Intermediate (MKV)' path in settings.");
-            RipStatus = "Failed — path not found";
-            IsRipping = false;
-            return;
-        }
-        if (!string.IsNullOrEmpty(outputRoot) && !_fs.DirectoryExists(outputRoot))
-        {
-            Log($"[Drive {DiskNumber}] Output path drive '{outputRoot}' not found. " +
-                 "Update the 'Output (M4V)' path in settings.");
-            RipStatus = "Failed — path not found";
-            IsRipping = false;
-            return;
-        }
-
-        try
-        {
-            _fs.DirectoryCreate(intermediateDir);
-
-            var ripProgress = new Progress<(int Percent, string Status)>(p =>
-            {
-                RipProgress = p.Percent;
-                RipStatus = p.Status;
-            });
-
-            for (int i = 0; i < selected.Count; i++)
-            {
-                var title = selected[i].Title;
-                var episode = episodes[i];
-
-                // ── 1. Rip ────────────────────────────────────────────────
-                Log($"[Drive {DiskNumber}] [{i + 1}/{selected.Count}] Ripping title {title.Id} ({title.DurationDisplay})…");
-                RipStatus = $"Ripping title {title.Id}…";
-                RipProgress = 0;
-
-                var actualMkv = await _makeMkv.RipTitleAsync(
-                    title.Id.ToString(), DiskNumber.ToString(),
-                    intermediateDir,
-                    ripProgress, Log, ct);
-
-                // ── 2. Compute output path ────────────────────────────────
-                var mediaName = string.IsNullOrWhiteSpace(MediaName)
-                    ? _naming.GetTitleFileName(
-                        !string.IsNullOrEmpty(title.Name) ? title.Name : DiscName)
-                    : MediaName;
-
-                var m4vPath = _naming.GetMediaFilePath(
-                    s.OutputPath, mediaName,
-                    IsTvMode ? Season : 0,
-                    episode);
-
-                if (_fs.FileExists(m4vPath))
-                {
-                    Log($"[Drive {DiskNumber}] Deleting existing: {m4vPath}");
-                    _fs.FileDelete(m4vPath);
-                }
-
-                _fs.DirectoryCreate(Path.GetDirectoryName(m4vPath)!);
-
-                // ── 3. Encode ─────────────────────────────────────────────
-                Log($"[Drive {DiskNumber}] [{i + 1}/{selected.Count}] Encoding → {m4vPath}");
-                RipStatus = $"Encoding title {title.Id}…";
-                RipProgress = 0;
-
-                await _handBrake.ConvertVideoAsync(
-                    actualMkv, m4vPath,
-                    ripProgress, Log, ct);
-
-                // ── 4. Clean up intermediate MKV ──────────────────────────
-                if (_fs.FileExists(actualMkv))
-                {
-                    _fs.FileDelete(actualMkv);
-                    Log($"[Drive {DiskNumber}] Deleted: {actualMkv}");
-                }
-
-                Log($"[Drive {DiskNumber}] ✓ {m4vPath}");
-            }
-
-            RipStatus = "Done ✓";
-            RipProgress = 100;
-
-            if (EjectWhenDone)
-            {
-                Log($"[Drive {DiskNumber}] Ejecting…");
-                _driveService.EjectDrive(DriveIndex);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            Log($"[Drive {DiskNumber}] Rip cancelled.");
-            RipStatus = "Cancelled";
-        }
-        catch (Exception ex)
-        {
-            Log($"[Drive {DiskNumber}] Rip failed: {ex.Message}");
-            RipStatus = "Failed";
-        }
-        finally
-        {
-            IsRipping = false;
-            RipStandaloneCommand.NotifyCanExecuteChanged();
+            ScanStatus = cancelled ? "Cancelled" : "Failed";
+            operation.Log(cancelled
+                ? $"Scan cancelled (disc {operation.DriveNumber})."
+                : $"Scan failed (disc {operation.DriveNumber}): {error}");
         }
     }
 
-    private bool CanRip()
+    internal async Task ExecuteRipAsync(DriveOperation operation, RipPlan plan)
     {
-        if (!IsIdle) return false;
-        if (SelectedTitleCount == 0) return false;
-        if (string.IsNullOrWhiteSpace(_settings.HandBrakeExePath)) return false;
-        if (string.IsNullOrWhiteSpace(_settings.IntermediatePath)) return false;
-        if (string.IsNullOrWhiteSpace(_settings.OutputPath)) return false;
-        if (string.IsNullOrWhiteSpace(_settings.PresetFilePath)) return false;
+        var ct = operation.Cancellation.Token;
+        var (makeMkv, handBrake) = _operationServices?.Invoke(plan.EngineSettings) ?? (_makeMkv, _handBrake);
+        var drive = operation.DriveNumber;
+        _fs.DirectoryCreate(plan.IntermediateDirectory);
+
+        for (int i = 0; i < plan.Titles.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var title = plan.Titles[i];
+            var step = $"[Drive {drive}] [{i + 1}/{plan.Titles.Count}]";
+            IProgress<(int Percent, string Status)> ripProgress;
+            lock (_operations.SyncRoot)
+            {
+                ripProgress = SetRipPhase(operation, DrivePhase.Ripping, $"Ripping title {title.Id}…");
+            }
+            operation.Log($"{step} Ripping title {title.Id} ({title.DurationDisplay})…");
+            var actualMkv = await makeMkv.RipTitleAsync(
+                title.Id.ToString(), drive.ToString(), plan.IntermediateDirectory,
+                ripProgress, operation.Log, ct);
+
+            lock (_operations.SyncRoot)
+            {
+                operation.ProgressStage = null;
+                ct.ThrowIfCancellationRequested();
+            }
+
+            await _operations.EncodeAsync(ct, waiting: () =>
+            {
+                RipProgress = 0;
+                RipStatus = $"Waiting to encode title {title.Id}…";
+                Phase = DrivePhase.WaitingToEncode;
+            }, encode: async () =>
+            {
+                IProgress<(int Percent, string Status)> encodeProgress;
+                lock (_operations.SyncRoot)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    encodeProgress = SetRipPhase(operation, DrivePhase.Encoding, $"Encoding title {title.Id}…");
+                }
+
+                ct.ThrowIfCancellationRequested();
+                _fs.DirectoryCreate(Path.GetDirectoryName(title.OutputPath)!);
+                if (_fs.FileExists(title.OutputPath))
+                {
+                    operation.Log($"[Drive {drive}] Deleting existing: {title.OutputPath}");
+                    ct.ThrowIfCancellationRequested();
+                    _fs.FileDelete(title.OutputPath);
+                }
+
+                operation.Log($"{step} Encoding → {title.OutputPath}");
+                await handBrake.ConvertVideoAsync(actualMkv, title.OutputPath, encodeProgress, operation.Log, ct);
+                lock (_operations.SyncRoot)
+                    operation.ProgressStage = null;
+            });
+
+            ct.ThrowIfCancellationRequested();
+            if (_fs.FileExists(actualMkv))
+            {
+                _fs.FileDelete(actualMkv);
+                operation.Log($"[Drive {drive}] Deleted: {actualMkv}");
+            }
+            operation.Log($"[Drive {drive}] ✓ {title.OutputPath}");
+        }
+
+        if (plan.EjectWhenDone)
+        {
+            ct.ThrowIfCancellationRequested();
+            operation.Log($"[Drive {drive}] Ejecting…");
+            _driveService.EjectDrive(plan.DriveIndex);
+        }
+
+        lock (_operations.SyncRoot)
+        {
+            RipStatus = "Done ✓";
+            operation.Log($"[Drive {drive}] Rip and encode complete ({plan.Titles.Count} title(s)).");
+            RipProgress = 100;
+        }
+    }
+
+    private IProgress<(int Percent, string Status)> SetRipPhase(
+        DriveOperation operation, DrivePhase phase, string status)
+    {
+        var progress = _operations.Progress(operation, p =>
+        {
+            RipProgress = p.Percent;
+            RipStatus = p.Status;
+        });
+        RipProgress = 0;
+        RipStatus = status;
+        Phase = phase;
+        return progress;
+    }
+
+    private bool CanRip() => CanStartRip() && !_operations.IsBusy(DiskNumber);
+
+    internal bool CanStartRip() => GetRipValidationError(Titles.Count(t => t.IsSelected)) is null;
+
+    internal bool IsManagedBy(DriveOperations operations) => _operations == operations;
+
+    private string? GetRipValidationError(int selectedCount)
+    {
+        if (!IsIdle) return "drive is busy.";
+        if (DiskNumber < 0) return "invalid drive number.";
+        if (selectedCount == 0) return "no titles selected.";
+        if (string.IsNullOrWhiteSpace(_settings.MakeMkvExePath) ||
+            string.IsNullOrWhiteSpace(_settings.HandBrakeExePath) ||
+            string.IsNullOrWhiteSpace(_settings.IntermediatePath) ||
+            string.IsNullOrWhiteSpace(_settings.OutputPath) ||
+            string.IsNullOrWhiteSpace(_settings.PresetName) ||
+            string.IsNullOrWhiteSpace(_settings.PresetFilePath))
+            return "required settings are missing.";
 
         if (IsTvMode)
         {
-            if (EpisodeEnd < EpisodeStart) return false;
-            return EpisodeEnd - EpisodeStart + 1 == SelectedTitleCount;
+            if (Season < 1 || EpisodeStart < 1 || EpisodeEnd < EpisodeStart)
+                return "invalid season or episode range.";
+            return EpisodeEnd - EpisodeStart + 1 == selectedCount ? null : "episode/title count mismatch.";
         }
 
-        return SelectedTitleCount == 1;
+        return selectedCount == 1 ? null : "select exactly one movie title.";
+    }
+
+    internal RipPlan? PrepareRip()
+    {
+        var selected = SelectedTitles();
+        var validationError = GetRipValidationError(selected.Length);
+        if (validationError is not null)
+        {
+            Log($"[Drive {DiskNumber}] Cannot rip: {validationError}");
+            return null;
+        }
+
+        var settings = _settings.Snapshot();
+        var intermediate = Path.GetFullPath(settings.IntermediatePath);
+        var output = Path.GetFullPath(settings.OutputPath);
+        if (!CheckRoot(intermediate, "Intermediate path") || !CheckRoot(output, "Output path"))
+            return null;
+
+        var titles = selected.Select((title, index) => new RipTitle(
+            title.Id, title.Title.DurationDisplay, Path.GetFullPath(GetOutputPath(output, title, index)))).ToArray();
+        return new RipPlan(
+            Path.Combine(intermediate, $"disc{DiskNumber}"), titles, EjectWhenDone, DriveIndex,
+            EngineSettings.Capture(_settings));
+
+        bool CheckRoot(string path, string label)
+        {
+            var root = Path.GetPathRoot(path)!;
+            if (_fs.DirectoryExists(root)) return true;
+            Log($"[Drive {DiskNumber}] {label} drive '{root}' not found. Update the path in settings.");
+            RipStatus = "Failed — path not found";
+            return false;
+        }
     }
 
     // ── Other commands ─────────────────────────────────────────────────────────
@@ -462,17 +497,16 @@ public partial class DriveViewModel : ObservableObject
     private void Cancel() => CancelCurrentOperation();
 
     /// <summary>Cancels any active scan or rip on this drive.</summary>
-    public void CancelCurrentOperation()
-    {
-        _scanCts?.Cancel();
-        _ripCts?.Cancel();
-    }
+    public void CancelCurrentOperation() => _operations.Cancel(this);
 
     private bool CanCancel() => IsScanning || IsRipping;
 
-    [RelayCommand]
+    private bool CanEditDisc() => IsIdle && !_operations.IsBusy(DiskNumber);
+
+    [RelayCommand(CanExecute = nameof(CanEditDisc))]
     private void Eject()
     {
+        if (!CanEditDisc()) return;
         try
         {
             Log($"[Drive {DiskNumber}] Ejecting…");
@@ -484,58 +518,52 @@ public partial class DriveViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanEditDisc))]
     private void SelectAll()
     {
+        if (!CanEditDisc()) return;
         foreach (var t in Titles) t.IsSelected = true;
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanEditDisc))]
     private void DeselectAll()
     {
+        if (!CanEditDisc()) return;
         foreach (var t in Titles) t.IsSelected = false;
     }
 
     // ── Output path helpers ────────────────────────────────────────────────────
 
     /// <summary>
-    /// Computes the set of planned output M4V paths for the currently selected
-    /// titles. Used by MainViewModel to detect cross-drive collisions before
-    /// starting a Rip All operation.
+    /// Computes output M4V paths for the current selection without starting work.
     /// </summary>
     public IEnumerable<string> GetPlannedOutputPaths()
     {
-        var selected = Titles.Where(t => t.IsSelected).OrderBy(t => t.Id).ToList();
-        if (selected.Count == 0) yield break;
-
-        var episodes = IsTvMode
-            ? (EpisodeEnd >= EpisodeStart
-                ? Enumerable.Range(EpisodeStart, EpisodeEnd - EpisodeStart + 1).ToList()
-                : [])
-            : selected.Select(_ => 0).ToList();
-
-        if (episodes.Count != selected.Count) yield break;
-
-        var outputPath = _settings.OutputPath;
-
-        for (int i = 0; i < selected.Count; i++)
-        {
-            var title = selected[i].Title;
-            var episode = episodes[i];
-
-            var mediaName = string.IsNullOrWhiteSpace(MediaName)
-                ? _naming.GetTitleFileName(
-                    !string.IsNullOrEmpty(title.Name) ? title.Name : DiscName)
-                : MediaName;
-
-            yield return _naming.GetMediaFilePath(
-                outputPath, mediaName,
-                IsTvMode ? Season : 0,
-                episode);
-        }
+        var selected = SelectedTitles();
+        if (IsTvMode && (EpisodeStart < 1 || EpisodeEnd < EpisodeStart ||
+                         EpisodeEnd - EpisodeStart + 1 != selected.Length))
+            yield break;
+        for (int i = 0; i < selected.Length; i++)
+            yield return GetOutputPath(_settings.OutputPath, selected[i], i);
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
+
+    private TitleViewModel[] SelectedTitles() => Titles.Where(t => t.IsSelected).OrderBy(t => t.Id).ToArray();
+
+    private string GetOutputPath(string output, TitleViewModel title, int index)
+    {
+        var mediaName = string.IsNullOrWhiteSpace(MediaName)
+            ? _naming.GetTitleFileName(!string.IsNullOrEmpty(title.Title.Name) ? title.Title.Name : DiscName)
+            : MediaName;
+        return _naming.GetMediaFilePath(output, mediaName, IsTvMode ? Season : 0, IsTvMode ? EpisodeStart + index : 0);
+    }
+
+    private void TitleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(TitleViewModel.IsSelected))
+            RefreshSelectedCount();
+    }
 
     private void RefreshSelectedCount()
     {
@@ -543,5 +571,11 @@ public partial class DriveViewModel : ObservableObject
         RipStandaloneCommand.NotifyCanExecuteChanged();
     }
 
-    private void Log(string message) => _sharedLog(message);
+    private void Log(string message) => _operations.LogDrive(DiskNumber, message);
 }
+
+internal sealed record RipTitle(int Id, string DurationDisplay, string OutputPath);
+
+internal sealed record RipPlan(
+    string IntermediateDirectory, IReadOnlyList<RipTitle> Titles, bool EjectWhenDone, int DriveIndex,
+    EngineSettings EngineSettings);

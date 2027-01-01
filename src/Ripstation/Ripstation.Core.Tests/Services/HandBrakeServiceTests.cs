@@ -22,11 +22,10 @@ public class HandBrakeServiceTests
     {
         var line = "{\"State\":\"WORKING\",\"Working\":{\"Progress\":0.5}}";
         var reports = new List<(int Percent, string Status)>();
-        var progress = new Progress<(int Percent, string Status)>(r => reports.Add(r));
+        var progress = new InlineProgress<(int Percent, string Status)>(reports.Add);
         var svc = Build([line], outputExists: true);
 
         await svc.ConvertVideoAsync("in.mkv", OutputFile, progress, _ => { }, default);
-        await Task.Yield();
 
         Assert.Single(reports);
         Assert.Equal(50, reports[0].Percent);
@@ -38,11 +37,10 @@ public class HandBrakeServiceTests
     {
         var line = "{\"State\":\"SCANNING\"}";
         var reports = new List<(int Percent, string Status)>();
-        var progress = new Progress<(int Percent, string Status)>(r => reports.Add(r));
+        var progress = new InlineProgress<(int Percent, string Status)>(reports.Add);
         var svc = Build([line], outputExists: true);
 
         await svc.ConvertVideoAsync("in.mkv", OutputFile, progress, _ => { }, default);
-        await Task.Yield();
 
         Assert.Single(reports);
         Assert.Equal(0, reports[0].Percent);
@@ -54,11 +52,10 @@ public class HandBrakeServiceTests
     {
         var line = "{\"State\":\"MUXING\"}";
         var reports = new List<(int Percent, string Status)>();
-        var progress = new Progress<(int Percent, string Status)>(r => reports.Add(r));
+        var progress = new InlineProgress<(int Percent, string Status)>(reports.Add);
         var svc = Build([line], outputExists: true);
 
         await svc.ConvertVideoAsync("in.mkv", OutputFile, progress, _ => { }, default);
-        await Task.Yield();
 
         Assert.Single(reports);
         Assert.Equal(99, reports[0].Percent);
@@ -69,11 +66,10 @@ public class HandBrakeServiceTests
     {
         var line = "HandBrake: some plain text line";
         var reports = new List<(int Percent, string Status)>();
-        var progress = new Progress<(int Percent, string Status)>(r => reports.Add(r));
+        var progress = new InlineProgress<(int Percent, string Status)>(reports.Add);
         var svc = Build([line], outputExists: true);
 
         await svc.ConvertVideoAsync("in.mkv", OutputFile, progress, _ => { }, default);
-        await Task.Yield();
 
         Assert.Empty(reports);
     }
@@ -83,11 +79,10 @@ public class HandBrakeServiceTests
     {
         var line = "{\"State\":\"WORKING\",\"Working\":{\"Progress\":0.0}}";
         var reports = new List<(int Percent, string Status)>();
-        var progress = new Progress<(int Percent, string Status)>(r => reports.Add(r));
+        var progress = new InlineProgress<(int Percent, string Status)>(reports.Add);
         var svc = Build([line], outputExists: true);
 
         await svc.ConvertVideoAsync("in.mkv", OutputFile, progress, _ => { }, default);
-        await Task.Yield();
 
         Assert.Single(reports);
         Assert.Equal(0, reports[0].Percent);
@@ -98,11 +93,10 @@ public class HandBrakeServiceTests
     {
         var line = "{\"State\":\"WORKING\",\"Working\":{\"Progress\":1.0}}";
         var reports = new List<(int Percent, string Status)>();
-        var progress = new Progress<(int Percent, string Status)>(r => reports.Add(r));
+        var progress = new InlineProgress<(int Percent, string Status)>(reports.Add);
         var svc = Build([line], outputExists: true);
 
         await svc.ConvertVideoAsync("in.mkv", OutputFile, progress, _ => { }, default);
-        await Task.Yield();
 
         Assert.Single(reports);
         Assert.Equal(100, reports[0].Percent);

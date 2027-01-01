@@ -115,12 +115,10 @@ public class MakeMkvServiceTests
     {
         var lines = new[] { "PRGV:500,750,1000" };
         var reports = new List<(int Percent, string Status)>();
-        var progress = new Progress<(int Percent, string Status)>(r => reports.Add(r));
+        var progress = new InlineProgress<(int Percent, string Status)>(reports.Add);
         var svc = Build(lines);
 
         await svc.ScanDiskAsync("0", progress, _ => { }, default);
-        // Give Progress<T> callbacks time to fire (they post to synchronisation context)
-        await Task.Yield();
 
         Assert.Single(reports);
         Assert.Equal(75, reports[0].Percent); // 750/1000 * 100
@@ -131,11 +129,10 @@ public class MakeMkvServiceTests
     {
         var lines = new[] { "PRGV:0,0,0" };
         var reports = new List<(int Percent, string Status)>();
-        var progress = new Progress<(int Percent, string Status)>(r => reports.Add(r));
+        var progress = new InlineProgress<(int Percent, string Status)>(reports.Add);
         var svc = Build(lines);
 
         await svc.ScanDiskAsync("0", progress, _ => { }, default);
-        await Task.Yield();
 
         Assert.Single(reports);
         Assert.Equal(0, reports[0].Percent);

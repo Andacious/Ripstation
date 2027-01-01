@@ -362,13 +362,6 @@ public class DriveViewModelTests
     [Fact]
     public async Task ScanAsync_HappyPath_PopulatesTitlesAndDiscName()
     {
-        var lines = new[]
-        {
-            "CINFO:2,0,\"BLADE_RUNNER_2049\"",
-            "TINFO:0,2,0,\"Title 1\"",
-            "TINFO:0,9,0,\"2:43:00\"",
-            "TINFO:0,27,0,\"title_t00.mkv\"",
-        };
         var makeMkv = Substitute.For<IMakeMkvService>();
         makeMkv.ScanDiskAsync(Arg.Any<string>(),
                 Arg.Any<IProgress<(int, string)>?>(), Arg.Any<Action<string>>(), Arg.Any<CancellationToken>())
@@ -378,8 +371,7 @@ public class DriveViewModelTests
             )));
 
         var vm = BuildDrive(makeMkv: makeMkv);
-        vm.ScanCommand.Execute(null);
-        await Task.Delay(100); // give async command time to finish
+        await vm.ScanCommand.ExecuteAsync(null);
 
         Assert.Equal("BLADE_RUNNER_2049", vm.DiscName);
         Assert.Single(vm.Titles);
@@ -401,10 +393,9 @@ public class DriveViewModelTests
             });
 
         var vm = BuildDrive(makeMkv: makeMkv);
-        vm.ScanCommand.Execute(null);
-        await Task.Delay(20);
-        vm.CancelCommand.Execute(null); // cancels _scanCts token, triggers the ct.Register callback
-        await Task.Delay(100);
+        var scan = vm.ScanCommand.ExecuteAsync(null);
+        vm.CancelCommand.Execute(null);
+        await scan;
 
         Assert.Equal("Cancelled", vm.ScanStatus);
         Assert.False(vm.IsScanning);
@@ -421,8 +412,7 @@ public class DriveViewModelTests
                     new InvalidOperationException("Drive not found")));
 
         var vm = BuildDrive(makeMkv: makeMkv);
-        vm.ScanCommand.Execute(null);
-        await Task.Delay(100);
+        await vm.ScanCommand.ExecuteAsync(null);
 
         Assert.Equal("Failed", vm.ScanStatus);
         Assert.False(vm.IsScanning);
@@ -602,7 +592,6 @@ public class DriveViewModelTests
         vm.SelectedTitleCount = 1;
 
         var ripTask = vm.RipAsync(cts.Token);
-        await Task.Delay(20);
         cts.Cancel();
         tcs.TrySetCanceled();
         await ripTask;

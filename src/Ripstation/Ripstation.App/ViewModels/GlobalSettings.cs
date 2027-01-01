@@ -42,6 +42,9 @@ public partial class GlobalSettings : ObservableObject, IRipEngineSettings
             Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
             "Ripstation");
 
+    [ObservableProperty]
+    private int _maxConcurrentEncodes = 2;
+
     // IRipEngineSettings — maps observable properties to the interface
     string IRipEngineSettings.RipperExecutablePath  => MakeMkvExePath;
     string IRipEngineSettings.EncoderExecutablePath => HandBrakeExePath;
@@ -50,6 +53,17 @@ public partial class GlobalSettings : ObservableObject, IRipEngineSettings
 
     /// <summary>Immutable snapshot of path settings for use during an operation.</summary>
     public SettingsSnapshot Snapshot() => new(IntermediatePath, OutputPath);
+
+    public void CopyFrom(GlobalSettings settings)
+    {
+        MakeMkvExePath = settings.MakeMkvExePath;
+        HandBrakeExePath = settings.HandBrakeExePath;
+        PresetFilePath = settings.PresetFilePath;
+        PresetName = settings.PresetName;
+        IntermediatePath = settings.IntermediatePath;
+        OutputPath = settings.OutputPath;
+        MaxConcurrentEncodes = settings.MaxConcurrentEncodes;
+    }
 }
 
 public sealed record SettingsSnapshot(

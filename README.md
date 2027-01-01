@@ -1,15 +1,40 @@
 # Ripstation
 
-Ripstation is a PowerShell automation tool for ripping optical discs with [MakeMKV](https://www.makemkv.com/), transcoding with [HandBrakeCLI](https://handbrake.fr/docs/en/latest/cli/cli-options.html), and organizing the output for [Plex](https://www.plex.tv/). It supports title scanning, interactive title selection, movie and TV episode naming, progress reporting, intermediate file cleanup, and optional disc ejection.
+Ripstation rips optical discs with [MakeMKV](https://www.makemkv.com/), transcodes with [HandBrakeCLI](https://handbrake.fr/docs/en/latest/cli/cli-options.html), and organizes the output for [Plex](https://www.plex.tv/). Use the full-screen terminal app for interactive multi-drive jobs or `rip.ps1` for the separate PowerShell workflow.
 
-## Prerequisites
+## Terminal app
+
+On 64-bit Windows, install the .NET 10 SDK, MakeMKV, and HandBrakeCLI. Launch from the repository root in Windows Terminal:
+
+```powershell
+dotnet run --project .\src\Ripstation\Ripstation.App\Ripstation.App.csproj
+```
+
+Use `F2` to choose a drive and `F3` to scan it. In the title picker, use the arrow keys and `Space` to select titles, then `Enter` to finish. Use `Ctrl+P` or `/` to search commands, including **Edit media details** for movie/TV naming and episode ranges. The activity feed shows job results; select a job and press `Enter` for its log.
+
+| Shortcut | Action |
+| --- | --- |
+| `F4` | Reopen the title picker |
+| `F5` / `F6` | Rip the selected drive / all ready drives |
+| `F7` | Cancel the selected drive |
+| `F8` / `F9` | Open settings / the full log |
+| `?` | Show keyboard help |
+| `F10` / `Ctrl+C` | Quit; confirm cancellation if jobs are active |
+
+Different drives can rip and encode at the same time. Each drive finishes encoding its current title before starting the next. The default limit is **two simultaneous HandBrake encodes**; change it in Settings while jobs are idle. The limit applies only to encoding: other drives can still rip, then wait for a slot. A waiting or canceled encode keeps its staged MKV. Canceling one drive does not stop the others; **Cancel all jobs** in the command palette stops them together.
+
+Settings are saved when you select **Apply** in `%LOCALAPPDATA%\Ripstation\settings.json`. You can configure executable paths, the HandBrake preset, the staging directory, and the destination. Ejection uses the Windows Media Player COM component.
+
+## PowerShell workflow
+
+### Prerequisites
 
 - **Windows** (x64) — required for disc ejection via `WMPlayer.OCX.7`
 - **[PowerShell 7.1+](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows)** (Core edition, x64)
 - **[MakeMKV](https://www.makemkv.com/)** — installed to the default location (`${env:ProgramFiles(x86)}\MakeMKV\makemkvcon64.exe`) or provide a custom path
 - **[HandBrakeCLI](https://handbrake.fr/downloads2.php)** — installed to the default location (`$env:ProgramFiles\HandBrakeCLI\HandBrakeCLI.exe`) or provide a custom path
 
-## Getting Started
+### Getting Started
 
 Clone the repository and run `rip.ps1` from the repo root:
 
@@ -48,7 +73,7 @@ Clone the repository and run `rip.ps1` from the repo root:
 5. **Organize** — Output files are named automatically:
    - **Movies:** `OutputPath\Movie Name.m4v`
    - **TV:** `OutputPath\Show Name\Season 01\Show Name - s01e05.m4v`
-   - Colons in a supplied media name become hyphens in the output path.
+   - Colons in a supplied media name become hyphens in the output path; other invalid filename characters are removed.
 6. **Cleanup** — The intermediate MKV and any empty per-disc staging directory are deleted after a successful encode.
 7. **Eject** *(optional)* — The disc drive is ejected via the `-Eject` switch.
 
@@ -108,8 +133,9 @@ The included `presets/Plex.json` is tuned for Plex playback:
 
 ## Running Tests
 
-Tests use [Pester](https://pester.dev/). Run them from the repo root:
+Run the .NET tests (including terminal UI and multi-drive tests with fake services) and the [Pester](https://pester.dev/) tests from the repo root:
 
 ```powershell
+dotnet test .\Ripstation.slnx
 Invoke-Pester .\tests\
 ```
